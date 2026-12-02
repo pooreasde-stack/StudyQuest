@@ -1,0 +1,82 @@
+name: Bot B
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: bot-b
+  cancel-in-progress: true
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+      SUPPORT_URL: ${{ vars.SUPPORT_URL }}
+      CHANNEL_URL: ${{ vars.CHANNEL_URL }}
+      WALLET: ${{ vars.WALLET }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run bot (5h30m) + health-check + hand-off to Bot A
+        run: |
+          START=$(date +%s)
+          END=$((START + 19800))          # 5h30m
+          HANDOFF=$((END - 180))          # 3 minutes before the end, start the next runner
+
+          start_bot() {
+            nohup python bot.py >> bot.log 2>&1 &
+            echo $! > bot.pid
+            echo "▶️ bot started (PID $(cat bot.pid)) at $(date)"
+          }
+
+          start_bot
+          TRIGGERED=0
+          while [ "$(date +%s)" -lt "$END" ]; do
+            sleep 30
+            NOW=$(date +%s)
+
+            # health-check: if the bot died, restart it
+            if ! kill -0 "$(cat bot.pid)" 2>/dev/null; then
+              echo "⚠️ bot died, restarting..."
+              tail -n 20 bot.log
+              start_bot
+            fi
+
+            # hand-off: start the other workflow slightly before this one ends
+            if [ "$TRIGGERED" -eq 0 ] && [ "$NOW" -ge "$HANDOFF" ]; then
+              echo "🔄 Triggering Bot A..."
+              gh workflow run bot-a.yml --ref "${{ github.ref_name }}"
+              TRIGGERED=1
+            fi
+
+            # stop polling ~1.5 minutes before the end so the new instance takes over cleanly
+            if [ "$TRIGGERED" -eq 1 ] && [ "$NOW" -ge $((HANDOFF + 90)) ]; then
+              echo "⏹ stopping this instance, the next one is live"
+              kill "$(cat bot.pid)" 2>/dev/null || true
+              break
+            fi
+          done
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-b-logs
+          path: bot.log
+          if-no-files-found: ignore
