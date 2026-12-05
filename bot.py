@@ -22,9 +22,10 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ChatAction, ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     BotCommand,
+    BotCommandScopeChat,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
@@ -50,6 +51,8 @@ def load_env():
 
 
 load_env()
+import panel  # noqa: E402  (بعد از load_env تا ADMIN_IDS / CHANNEL_ID خونده بشن)
+
 DEFAULT_TOKEN = "9226385461:AAFiFwhki-AvOom1SWBWfX3pb0u8QcXLCCc"
 BOT_TOKEN = os.getenv("BOT_TOKEN") or DEFAULT_TOKEN
 SUPPORT_URL = os.getenv("SUPPORT_URL", "https://t.me/telegram")
@@ -212,8 +215,12 @@ async def boot(msg: Message):
 
 
 @router.message(CommandStart())
-async def start(msg: Message):
+async def start(msg: Message, command: CommandObject):
     user(msg.from_user.id)
+    if command.args == "vip":  # دکمه‌ی «باز کردن TP2 و TP3» زیر پست‌های کانال
+        img = await run(im.plans_banner)
+        cap, kb = plans_view()
+        return await send_card(msg, img, cap, kb)
     await boot(msg)
 
 
@@ -271,10 +278,7 @@ async def cb_signal(call: CallbackQuery):
 
 
 # ───────────────────────── اشتراک و پرداخت ─────────────────────────
-@router.callback_query(F.data == "plans")
-async def cb_plans(call: CallbackQuery):
-    await call.answer()
-    img = await run(im.plans_banner)
+def plans_view():
     cap = ("💎 <b>اشتراک VIP</b>\n\nپلن مناسب خودت رو انتخاب کن — هر لحظه می‌تونی ارتقا بدی.\n\n"
            "<blockquote expandable>✅ فعال‌سازی آنی بعد از پرداخت\n✅ گارانتی بازگشت وجه ۷ روزه\n"
            "✅ پرداخت امن با USDT</blockquote>")
@@ -283,6 +287,14 @@ async def cb_plans(call: CallbackQuery):
          B("💎 Platinum", "item:platinum", style="primary")],
         [B("⬅️ منوی اصلی", "home")],
     ])
+    return cap, kb
+
+
+@router.callback_query(F.data == "plans")
+async def cb_plans(call: CallbackQuery):
+    await call.answer()
+    img = await run(im.plans_banner)
+    cap, kb = plans_view()
     await show(call, img, cap, kb)
 
 
@@ -466,6 +478,13 @@ async def chat(msg: Message):
     await react(msg, "🔥")
 
 
+@router.message(F.text.startswith("/"))
+async def unknown_cmd(msg: Message):
+    """دستور ناشناس: به‌جای سکوت، منو رو نشون بده."""
+    await react(msg, "🤔")
+    await msg.reply("این دستور رو نمی‌شناسم 🤔\nاز منوی زیر ادامه بده 👇", reply_markup=home_kb())
+
+
 # ───────────────────────── اجرا ─────────────────────────
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -473,13 +492,24 @@ async def main():
         raise SystemExit("BOT_TOKEN تنظیم نشده. فایل .env.example رو به .env کپی کن و توکن رو بذار.")
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
+    dp.include_router(panel.router)  # اول پنل ادمین، بعد بقیه
     dp.include_router(router)
-    await bot.set_my_commands([
+    base_cmds = [
         BotCommand(command="start", description="⚡ شروع"),
         BotCommand(command="menu", description="📋 منوی اصلی"),
-    ])
+    ]
+    await bot.set_my_commands(base_cmds)
+    for admin_id in panel.ADMINS:  # دستور /panel فقط توی منوی ادمین‌ها
+        try:
+            await bot.set_my_commands(base_cmds + [BotCommand(command="panel", description="⚙️ پنل مدیریت")],
+                                      scope=BotCommandScopeChat(chat_id=admin_id))
+        except TelegramBadRequest:
+            log.warning("admin %s هنوز ربات رو استارت نکرده", admin_id)
     await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
     me = await bot.get_me()
+    panel.BOT_USERNAME = me.username
+    panel.USERS = USERS  # برای آمار کاربران توی پنل
+    asyncio.create_task(panel.auto_loop(bot))
     log.info("Bot started: @%s", me.username)
     await dp.start_polling(bot)
 
